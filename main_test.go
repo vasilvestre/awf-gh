@@ -637,6 +637,44 @@ func TestIssueDispatchNeverCancels(t *testing.T) {
 	}
 }
 
+func TestRepoInputsAreMergedIntoDispatch(t *testing.T) {
+	w, doer := newTestWatcher(t)
+	rc := RepoConfig{Repo: "o/r", Workflow: "review-pr", On: allEvents, Inputs: map[string]string{
+		"provider": "claude",
+		"repo":     "should-not-win",
+	}}
+
+	if _, err := w.handle(rc, pr{Number: 1, HeadRefOid: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("dispatched %d, want 1", len(doer.calls))
+	}
+	if !strings.Contains(doer.calls[0], `"provider":"claude"`) {
+		t.Fatalf("call %q, want the repo's provider input", doer.calls[0])
+	}
+	if !strings.Contains(doer.calls[0], `"repo":"o/r"`) {
+		t.Fatalf("call %q, repo input shadowed the dispatch's own repo", doer.calls[0])
+	}
+}
+
+func TestRepoInputsAreMergedIntoIssueDispatch(t *testing.T) {
+	w, doer := newTestWatcher(t)
+	rc := RepoConfig{Repo: "o/r", Workflow: "fix-issue", On: []string{EventIssueOpened}, Inputs: map[string]string{
+		"provider": "claude",
+	}}
+
+	if _, err := w.handleIssue(rc, issue{Number: 3, Author: author{Login: "me"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("dispatched %d, want 1", len(doer.calls))
+	}
+	if !strings.Contains(doer.calls[0], `"provider":"claude"`) {
+		t.Fatalf("call %q, want the repo's provider input", doer.calls[0])
+	}
+}
+
 func TestReviewCommentFiresOncePerComment(t *testing.T) {
 	w, doer := newTestWatcher(t)
 	rc := RepoConfig{Repo: "o/r", Workflow: "reply-pr", On: []string{EventReviewComment}, OnlyAuthors: []string{"me"}}

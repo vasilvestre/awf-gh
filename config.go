@@ -28,6 +28,11 @@ type RepoConfig struct {
 	OnlyAuthors   []string `yaml:"only_authors"`
 	// Labels turn issue-labeled on for the issues that carry one of them.
 	Labels []string `yaml:"labels"`
+	// Inputs are merged into every dispatch for this repo, on top of repo,
+	// pr/issue, sha and event. The workflow decides what it reads; an input
+	// it does not declare is ignored. A dispatch's own keys always win, so a
+	// repo cannot override them.
+	Inputs map[string]string `yaml:"inputs"`
 }
 
 func defaultConfigPath() string {

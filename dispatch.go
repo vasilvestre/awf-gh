@@ -16,19 +16,31 @@ import (
 // is empty when awf answers without one. The run is async on the awf side: the
 // workflow posts its own review, so the watcher never waits for a result.
 func dispatch(client httpDoer, cfg *Config, rc RepoConfig, p pr, event string) (string, error) {
-	body, err := json.Marshal(map[string]any{
-		"inputs": map[string]any{
-			"repo":  rc.Repo,
-			"pr":    strconv.Itoa(p.Number),
-			"sha":   p.HeadRefOid,
-			"event": event,
-		},
+	inputs := mergedInputs(rc, map[string]any{
+		"repo":  rc.Repo,
+		"pr":    strconv.Itoa(p.Number),
+		"sha":   p.HeadRefOid,
+		"event": event,
 	})
+	body, err := json.Marshal(map[string]any{"inputs": inputs})
 	if err != nil {
 		return "", err
 	}
 
 	return post(client, cfg, rc, body)
+}
+
+// mergedInputs layers rc.Inputs under the dispatch's own keys, so a repo's
+// config can add inputs (e.g. "provider") but never shadow repo/pr/sha/event.
+func mergedInputs(rc RepoConfig, fixed map[string]any) map[string]any {
+	merged := make(map[string]any, len(rc.Inputs)+len(fixed))
+	for k, v := range rc.Inputs {
+		merged[k] = v
+	}
+	for k, v := range fixed {
+		merged[k] = v
+	}
+	return merged
 }
 
 func post(client httpDoer, cfg *Config, rc RepoConfig, body []byte) (string, error) {
@@ -86,15 +98,15 @@ func cancel(client httpDoer, cfg *Config, id string) error {
 // dispatchIssue fires the workflow for one open issue. The issue number is
 // an input, not a pull request number: the workflow decides what to do with it.
 func dispatchIssue(client httpDoer, cfg *Config, rc RepoConfig, iss issue, event, label string) error {
-	inputs := map[string]any{
+	fixed := map[string]any{
 		"repo":  rc.Repo,
 		"issue": strconv.Itoa(iss.Number),
 		"event": event,
 	}
 	if label != "" {
-		inputs["label"] = label
+		fixed["label"] = label
 	}
-	body, err := json.Marshal(map[string]any{"inputs": inputs})
+	body, err := json.Marshal(map[string]any{"inputs": mergedInputs(rc, fixed)})
 	if err != nil {
 		return err
 	}

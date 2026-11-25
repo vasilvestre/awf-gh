@@ -44,6 +44,7 @@ cp config.example.yaml ~/.config/awf-gh/config.yaml
 | `repos[].ignore_authors` | Logins to skip, such as bots |
 | `repos[].only_authors` | When set, watch only PRs by these logins |
 | `repos[].labels` | Labels that fire `issue-labeled`; required with that event |
+| `repos[].inputs` | Extra workflow inputs merged into every dispatch for this repo; cannot override `repo`, `pr`/`issue`, `sha`, `event` or `label` |
 
 Events:
 

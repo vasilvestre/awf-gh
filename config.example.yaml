@@ -24,6 +24,15 @@ repos:
     workflow: review-pr
     on: [pr-opened]
 
+  # inputs are merged into every dispatch for this repo (on top of repo,
+  # pr/issue, sha and event); a workflow reads them like any other input,
+  # e.g. provider: "{{.inputs.provider}}" with a default.
+  - repo: awf-project/plugins-sample
+    workflow: review-pr
+    on: [pr-opened]
+    inputs:
+      provider: opencode
+
   # Answer review comments on your own PRs. only_authors keeps other people's
   # PRs out; review-comment fires once per new comment.
   - repo: your-org/your-repo
