@@ -250,9 +250,11 @@ func (w *watcher) handle(rc RepoConfig, p pr) (bool, error) {
 				return true, nil
 			}
 			if ev == EventCommand {
-				// An unreadable sidecar could not cancel the live review, so the
-				// command waits unrecorded for a readable one.
-				if _, lerr := w.state.loadExec(); lerr != nil && !errors.Is(lerr, errCorruptExec) {
+				// A command supersedes the live review. Wait for a readable
+				// sidecar when the log names no run to stop: a command that
+				// supersedes nothing useful can wait one pass.
+				if _, lerr := w.state.loadExec(); lerr != nil && !errors.Is(lerr, errCorruptExec) &&
+					w.state.lastExec(execKey(rc.Repo, p.Number, rc.Workflow, execClass(ev))) == "" {
 					fmt.Fprintf(os.Stderr, "awf-gh: %s#%d %s: exec map: %v\n", rc.Repo, p.Number, ev, lerr)
 					continue
 				}
@@ -283,42 +285,56 @@ func (w *watcher) handle(rc RepoConfig, p pr) (bool, error) {
 
 // replaceExec stores the accepted run, then cancels the runs it supersedes. The
 // id reaches disk before any cancel, so a failed write leaves the previous run
-// alive instead of stopping it for an id nothing can reach. A run the sidecar
-// cannot hold is cancelled at once, because nothing could ever cancel it later.
-// A failed cancel is logged and retried on the next dispatch; the accepted id
-// stays stored.
+// alive instead of stopping it for an id nothing can reach. A run nothing can
+// store is cancelled at once, because no later dispatch could stop it. A failed
+// cancel is logged and retried on the next dispatch; the accepted id stays
+// stored.
 func (w *watcher) replaceExec(rc RepoConfig, p pr, event, id string) error {
 	// An id-less run cannot be stored or cancelled later, so it replaces
 	// nothing: keep what is stored rather than killing it for no record.
 	if id == "" {
 		return nil
 	}
+	key := execKey(rc.Repo, p.Number, rc.Workflow, execClass(event))
+	// The log keeps the accepted id when the sidecar cannot be read, and names
+	// the run this dispatch supersedes. It is read before the accepted id is
+	// appended, so it never names the run being stored.
+	logged := w.state.lastExec(key)
 	execs, err := w.state.loadExec()
 	if err != nil {
-		// An unreadable sidecar may still hold every other pull request's id,
-		// so leave it alone. A corrupt one has nothing left to lose: rebuild it,
-		// or nothing would ever be tracked again.
 		fmt.Fprintf(os.Stderr, "awf-gh: %s#%d exec map: %v\n", rc.Repo, p.Number, err)
 		if !errors.Is(err, errCorruptExec) {
+			// An unreadable sidecar may still hold every other pull request's
+			// id, so it must not be overwritten. The log can still stop the run
+			// it names and hold the accepted one.
+			if aerr := w.state.addExec(key, id); aerr != nil {
+				return w.untracked(rc, p, id, aerr)
+			}
+			if logged != "" {
+				if cerr := cancel(w.client, w.cfg, logged); cerr != nil {
+					fmt.Fprintf(os.Stderr, "awf-gh: %s#%d cancel %s: %v\n", rc.Repo, p.Number, logged, cerr)
+					if aerr := w.state.add(cancelPrefix + logged); aerr != nil {
+						fmt.Fprintf(os.Stderr, "awf-gh: %s#%d defer cancel %s: %v\n", rc.Repo, p.Number, logged, aerr)
+					}
+				}
+			}
 			return nil
 		}
-		execs = map[string][]string{}
+		// A corrupt sidecar holds nothing readable: rebuild it from the log.
+		execs = w.state.lastExecs()
 	}
-	key := execKey(rc.Repo, p.Number, rc.Workflow, execClass(event))
 	prev := execs[key]
+	if logged != "" && !slices.Contains(prev, logged) {
+		prev = append(prev, logged)
+	}
 	execs[key] = append(prev, id)
 	if err := w.state.saveExec(execs); err != nil {
-		// Nothing can cancel a run the sidecar does not hold, so stop it now.
-		if cerr := cancel(w.client, w.cfg, id); cerr != nil {
-			// The id dies with this pass unless it reaches a file, and the
-			// seen log is only appended to, so it still takes when the
-			// sidecar cannot be replaced. The next pass cancels it.
-			fmt.Fprintf(os.Stderr, "awf-gh: %s#%d cancel %s: %v\n", rc.Repo, p.Number, id, cerr)
-			if aerr := w.state.add(cancelPrefix + id); aerr != nil {
-				fmt.Fprintf(os.Stderr, "awf-gh: %s#%d defer cancel %s: %v\n", rc.Repo, p.Number, id, aerr)
-			}
-		}
-		return fmt.Errorf("%s#%d exec map: %w", rc.Repo, p.Number, err)
+		return w.untracked(rc, p, id, err)
+	}
+	if err := w.state.addExec(key, id); err != nil {
+		// The sidecar holds the id, so the run is safe. Only the fallback for a
+		// later unreadable read is lost.
+		fmt.Fprintf(os.Stderr, "awf-gh: %s#%d exec log: %v\n", rc.Repo, p.Number, err)
 	}
 	kept := make([]string, 0, len(prev))
 	for _, old := range prev {
@@ -336,6 +352,19 @@ func (w *watcher) replaceExec(rc RepoConfig, p pr, event, id string) error {
 		fmt.Fprintf(os.Stderr, "awf-gh: %s#%d exec map: %v\n", rc.Repo, p.Number, err)
 	}
 	return nil
+}
+
+// untracked stops a run that reached no durable record, so no later dispatch
+// could ever cancel it. A failed cancel is deferred through the seen log, which
+// is appended to and needs no sidecar.
+func (w *watcher) untracked(rc RepoConfig, p pr, id string, cause error) error {
+	if cerr := cancel(w.client, w.cfg, id); cerr != nil {
+		fmt.Fprintf(os.Stderr, "awf-gh: %s#%d cancel %s: %v\n", rc.Repo, p.Number, id, cerr)
+		if aerr := w.state.add(cancelPrefix + id); aerr != nil {
+			fmt.Fprintf(os.Stderr, "awf-gh: %s#%d defer cancel %s: %v\n", rc.Repo, p.Number, id, aerr)
+		}
+	}
+	return fmt.Errorf("%s#%d exec state: %w", rc.Repo, p.Number, cause)
 }
 
 // execClass is the slot an event's run occupies. A commit review and a reply
