@@ -121,7 +121,7 @@ func (w *watcher) poll() error {
 				return nil
 			}
 		}
-		if !slices.Contains(rc.On, EventIssueOpened) && !slices.Contains(rc.On, EventIssueLabeled) {
+		if !slices.Contains(rc.On, EventIssueOpened) && !slices.Contains(rc.On, EventIssueLabeled) && !slices.Contains(rc.On, EventIssueCommand) {
 			continue
 		}
 		issues, err := listIssues(rc.Repo)
@@ -176,17 +176,25 @@ func (w *watcher) drainCancels() {
 // handleIssue dispatches one issue and reports whether the per-run cap was
 // hit. issue-labeled fires once per watched label, issue-opened once.
 func (w *watcher) handleIssue(rc RepoConfig, iss issue) (bool, error) {
-	if rc.ignores(iss.Author.Login) || !rc.allows(iss.Author.Login) {
+	if rc.ignores(iss.Author.Login) {
 		return false, nil
 	}
 	type fire struct{ event, label string }
 	var fires []fire
-	if slices.Contains(rc.On, EventIssueOpened) {
+	// only_authors names who may open the issue for the other events, and who
+	// may write the command for issue-command: the owner takes an issue anyone filed.
+	if rc.allows(iss.Author.Login) && slices.Contains(rc.On, EventIssueOpened) {
 		fires = append(fires, fire{EventIssueOpened, ""})
 	}
-	if slices.Contains(rc.On, EventIssueLabeled) {
+	if rc.allows(iss.Author.Login) && slices.Contains(rc.On, EventIssueLabeled) {
 		for _, lb := range iss.labels(rc.Labels) {
 			fires = append(fires, fire{EventIssueLabeled, lb})
+		}
+	}
+	if slices.Contains(rc.On, EventIssueCommand) {
+		// The comment id is the label slot of the key: one dispatch per comment.
+		if id, take := iss.takeID(rc); take {
+			fires = append(fires, fire{EventIssueCommand, id})
 		}
 	}
 	for _, f := range fires {

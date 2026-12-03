@@ -17,9 +17,10 @@ const (
 	EventIssueOpened   = "issue-opened"
 	EventIssueLabeled  = "issue-labeled"
 	EventCommand       = "command"
+	EventIssueCommand  = "issue-command"
 )
 
-var allEvents = []string{EventOpened, EventUpdated, EventChecksFailed, EventReviewComment, EventIssueOpened, EventIssueLabeled, EventCommand}
+var allEvents = []string{EventOpened, EventUpdated, EventChecksFailed, EventReviewComment, EventIssueOpened, EventIssueLabeled, EventCommand, EventIssueCommand}
 
 // pr keeps only the fields the dedup key needs. Reading the body or the diff
 // is the workflow's job, not the watcher's.
@@ -251,6 +252,29 @@ type issue struct {
 	Title  string  `json:"title"`
 	Labels []label `json:"labels"`
 	Author author  `json:"author"`
+	// Comments feed issue-command only.
+	Comments []comment `json:"comments"`
+}
+
+// takeID returns the id of the newest `/dots take` or `/dots stop` comment by an
+// only_authors login, and whether it is a take. Like the PR command: the whole
+// trimmed body, and an empty only_authors means nobody, so a stranger cannot
+// start a run. A stop only supersedes an earlier take; there is nothing to cancel.
+func (i issue) takeID(rc RepoConfig) (string, bool) {
+	if len(rc.OnlyAuthors) == 0 {
+		return "", false
+	}
+	var best comment
+	for _, c := range i.Comments {
+		body := strings.TrimSpace(c.Body)
+		if c.ID == "" || !slices.Contains(commands, body) || !slices.Contains(rc.OnlyAuthors, c.Author.Login) {
+			continue
+		}
+		if best.ID == "" || !c.at().Before(best.at()) {
+			best = c
+		}
+	}
+	return best.ID, strings.TrimSpace(best.Body) == "/dots take"
 }
 
 type label struct {
@@ -284,7 +308,7 @@ func listIssues(repo string) ([]issue, error) {
 		"--repo", repo,
 		"--state", "open",
 		"--limit", "100",
-		"--json", "number,title,labels,author",
+		"--json", "number,title,labels,author,comments",
 	)
 	out, err := cmd.Output()
 	if err != nil {

@@ -72,6 +72,13 @@ Events:
   fires once per issue and label, so adding the label again is silent; use
   `--forget 'owner/repo#issue2'` to replay it. The inputs are `repo`, `issue`,
   `label` and `event`, not a pull request number.
+- `issue-command`: the newest comment on an open issue whose whole trimmed body
+  is `/dots take`, written by an `only_authors` login (never fires when the list
+  is empty). Here `only_authors` names who may write the command, not who filed
+  the issue, so the owner can take an issue anyone opened. It fires once per
+  comment id; a later `/dots stop` withdraws an unfired take. Existing commands
+  fire on the first pass: run `--seed` first to record them instead. The inputs
+  are `repo`, `issue` and `event`.
 
 Drafts and ignored authors are skipped before any event is computed. Issues go
 through the same author filters, which matters: on your own repositories the

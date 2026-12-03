@@ -103,7 +103,8 @@ func dispatchIssue(client httpDoer, cfg *Config, rc RepoConfig, iss issue, event
 		"issue": strconv.Itoa(iss.Number),
 		"event": event,
 	}
-	if label != "" {
+	// For issue-command the slot holds a comment id, not a label.
+	if label != "" && event != EventIssueCommand {
 		fixed["label"] = label
 	}
 	body, err := json.Marshal(map[string]any{"inputs": mergedInputs(rc, fixed)})

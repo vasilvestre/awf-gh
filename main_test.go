@@ -1010,3 +1010,44 @@ func TestCommandDryRunLine(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestIssueCommandTakesOnlyFromOnlyAuthors(t *testing.T) {
+	w, doer := newTestWatcher(t)
+	rc := RepoConfig{Repo: "o/r", Workflow: "fix-issue", On: []string{EventIssueCommand}, OnlyAuthors: []string{"me"}}
+	// Filed by someone else: the owner's take still counts.
+	iss := issue{Number: 5, Author: author{Login: "other"}, Comments: []comment{
+		{ID: "c1", Author: author{Login: "stranger"}, Body: "/dots take", CreatedAt: "2026-12-03T10:00:00Z"},
+		{ID: "c2", Author: author{Login: "me"}, Body: " /dots take ", CreatedAt: "2026-12-03T10:05:00Z"},
+		{ID: "c3", Author: author{Login: "me"}, Body: "please /dots take it", CreatedAt: "2026-12-03T10:06:00Z"},
+	}}
+	if _, err := w.handleIssue(rc, iss); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 || !strings.Contains(doer.calls[0], `"issue":"5"`) || strings.Contains(doer.calls[0], `"label"`) {
+		t.Fatalf("take dispatched %v, want one run for issue 5 without a label input", doer.calls)
+	}
+	if _, err := w.handleIssue(rc, iss); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("same comment dispatched twice: %v", doer.calls[1:])
+	}
+	// A stop after the take, a stranger's take and an empty only_authors: nothing.
+	stopped := issue{Number: 6, Comments: []comment{
+		{ID: "a", Author: author{Login: "me"}, Body: "/dots take", CreatedAt: "2026-12-03T10:00:00Z"},
+		{ID: "b", Author: author{Login: "me"}, Body: "/dots stop", CreatedAt: "2026-12-03T10:01:00Z"},
+	}}
+	strangers := issue{Number: 7, Comments: []comment{{ID: "x", Author: author{Login: "stranger"}, Body: "/dots take", CreatedAt: "2026-12-03T10:00:00Z"}}}
+	for _, i := range []issue{stopped, strangers} {
+		if _, err := w.handleIssue(rc, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc.OnlyAuthors = nil
+	if _, err := w.handleIssue(rc, issue{Number: 8, Comments: iss.Comments}); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("unauthorised or stopped take dispatched: %v", doer.calls[1:])
+	}
+}
