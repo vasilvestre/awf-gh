@@ -96,8 +96,10 @@ A new dispatch cancels the run it replaces with `DELETE
 /api/executions/{id}`, which awf answers with 204, even for an id it no longer
 knows. A commit review and a reply to a comment have separate slots: a push
 cancels the old review and leaves the reply alive, and a new comment cancels
-the previous reply. The ids live in `<state_path>.exec`; a failed cancel is
-retried on the next dispatch.
+the previous reply. The ids live in `<state_path>.exec`, a compacted view; the
+accepted id is also appended to `<state_path>` as an `exec:<key>:<id>` line, so
+a sidecar that cannot be read never loses the run. A failed cancel is retried on
+the next dispatch.
 
 Timer, every two minutes:
 
