@@ -346,6 +346,52 @@ func TestUntrackedRunIsDeferredWhenTheCancelFails(t *testing.T) {
 	}
 }
 
+func TestUnreadableSidecarKeepsTheAcceptedRun(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 0000 file")
+	}
+	w, doer := newTestWatcher(t)
+	rc := RepoConfig{Repo: "o/r", Workflow: "review-pr", On: []string{EventUpdated}}
+
+	if _, err := w.handle(rc, pr{Number: 40, HeadRefOid: "a"}); err != nil { // first sight
+		t.Fatal(err)
+	}
+	if _, err := w.handle(rc, pr{Number: 40, HeadRefOid: "b"}); err != nil { // exec-1
+		t.Fatal(err)
+	}
+	sidecar := filepath.Dir(w.state.path) + "/seen.jsonl.exec"
+	if _, err := os.Stat(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sidecar, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(sidecar, 0o600)
+
+	// The sidecar cannot be read, so the id accepted now must reach the log:
+	// it is the only place a later pass can find it. The run the log already
+	// names is stopped instead of being lost with the sidecar.
+	if _, err := w.handle(rc, pr{Number: 40, HeadRefOid: "c"}); err != nil { // exec-2
+		t.Fatal(err)
+	}
+	if want := []string{"/api/executions/exec-1"}; !slices.Equal(doer.deleted, want) {
+		t.Fatalf("deleted %v, want the run the log remembers %v", doer.deleted, want)
+	}
+
+	// The sidecar is readable again and still names exec-1. The log names
+	// exec-2, which no sidecar ever held, so both must be superseded.
+	if err := os.Chmod(sidecar, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.handle(rc, pr{Number: 40, HeadRefOid: "d"}); err != nil { // exec-3
+		t.Fatal(err)
+	}
+	want := []string{"/api/executions/exec-1", "/api/executions/exec-1", "/api/executions/exec-2"}
+	if !slices.Equal(doer.deleted, want) {
+		t.Fatalf("deleted %v, want both superseded runs %v", doer.deleted, want)
+	}
+}
+
 func TestDeferredCancelRunsBeforeThePass(t *testing.T) {
 	w, doer := newTestWatcher(t)
 	if err := w.state.add(cancelPrefix + "exec-7"); err != nil {
@@ -568,8 +614,11 @@ func TestUnreadableExecFileIsLeftAlone(t *testing.T) {
 	if _, err := w.handle(rc, pr{Number: 20, HeadRefOid: "c"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(doer.deleted) != 0 {
-		t.Fatalf("deleted %v, want nothing without a readable map", doer.deleted)
+	if want := []string{"/api/executions/exec-1"}; !slices.Equal(doer.deleted, want) {
+		t.Fatalf("deleted %v, want the run the log keeps when the sidecar cannot be read %v", doer.deleted, want)
+	}
+	if fi, err := os.Stat(w.state.execPath()); err != nil || !fi.IsDir() {
+		t.Fatalf("the unreadable sidecar was overwritten after a cancel: %v, %v", fi, err)
 	}
 }
 
