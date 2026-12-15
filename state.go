@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -28,6 +27,8 @@ type state struct {
 	// exec is the `exec:` lines replayed in append order, so the last id of a
 	// slot is the run a newer dispatch supersedes.
 	exec map[string][]string
+	// lines keeps the log's append order so a rewrite preserves the replay.
+	lines []string
 }
 
 func loadState(path string) (*state, error) {
@@ -48,6 +49,7 @@ func loadState(path string) (*state, error) {
 			continue
 		}
 		st.seen[line] = struct{}{}
+		st.lines = append(st.lines, line)
 		if key, id, ok := parseExec(line); ok {
 			st.exec[key] = append(st.exec[key], id)
 		}
@@ -85,6 +87,7 @@ func (s *state) add(key string) error {
 		return err
 	}
 	s.seen[key] = struct{}{}
+	s.lines = append(s.lines, key)
 	return nil
 }
 
@@ -225,8 +228,11 @@ func (s *state) saveExec(execs map[string][]string) error {
 func (s *state) forget(match string) (int, error) {
 	var kept []string
 	dropped := 0
-	for key := range s.seen {
+	for _, key := range s.lines {
 		if strings.Contains(key, match) {
+			if _, ok := s.seen[key]; !ok {
+				continue
+			}
 			delete(s.seen, key)
 			if slot, id, ok := parseExec(key); ok {
 				s.dropExec(slot, id)
@@ -239,7 +245,6 @@ func (s *state) forget(match string) (int, error) {
 	if dropped == 0 {
 		return 0, nil
 	}
-	sort.Strings(kept)
 	body := strings.Join(kept, "\n")
 	if body != "" {
 		body += "\n"
@@ -248,5 +253,9 @@ func (s *state) forget(match string) (int, error) {
 	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
 		return 0, err
 	}
-	return dropped, os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		return 0, err
+	}
+	s.lines = kept
+	return dropped, nil
 }
