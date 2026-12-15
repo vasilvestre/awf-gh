@@ -92,6 +92,21 @@ func (w *watcher) poll() error {
 		w.drainCancels()
 	}
 	for _, rc := range w.cfg.Repos {
+		if slices.Contains(rc.On, EventPush) {
+			sha, err := headSHA(rc.Repo)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "awf-gh: %s: %v\n", rc.Repo, err)
+			} else {
+				stop, err := w.handlePush(rc, sha)
+				if err != nil {
+					return err
+				}
+				if stop {
+					fmt.Fprintf(os.Stderr, "awf-gh: max_per_run=%d reached, the rest waits for the next run\n", w.cfg.MaxPerRun)
+					return nil
+				}
+			}
+		}
 		prs, err := listPRs(rc.Repo)
 		if err != nil {
 			// One broken repo must not stop the others.
@@ -171,6 +186,44 @@ func (w *watcher) drainCancels() {
 	if _, err := w.state.forget(cancelPrefix); err != nil {
 		fmt.Fprintf(os.Stderr, "awf-gh: defer cancel: %v\n", err)
 	}
+}
+
+// handlePush fires push when the default branch points at a commit never seen.
+// The first pass on a repository records the current head silently, like the
+// first sight of a pull request, so adding the rule starts no run. A push has
+// no author and no number: the key carries the commit.
+func (w *watcher) handlePush(rc RepoConfig, sha string) (bool, error) {
+	key := pushKey(rc.Repo, sha)
+	if w.state.has(key) {
+		return false, nil
+	}
+	if !w.state.has(pushSeenKey(rc.Repo)) {
+		if err := w.record(key); err != nil {
+			return false, err
+		}
+		return false, w.record(pushSeenKey(rc.Repo))
+	}
+	if w.dryRun {
+		fmt.Printf("would dispatch %s %s @%s\n", EventPush, rc.Repo, short(sha))
+		w.state.remember(key)
+		return false, nil
+	}
+	if !w.seed {
+		if w.dispatched >= w.cfg.MaxPerRun {
+			return true, nil
+		}
+		if err := dispatchPush(w.client, w.cfg, rc, sha); err != nil {
+			// Not recorded, so the next run retries it.
+			fmt.Fprintf(os.Stderr, "awf-gh: %s %s @%s: %v\n", rc.Repo, EventPush, short(sha), err)
+			return false, nil
+		}
+		fmt.Printf("dispatched %s %s @%s -> %s/%s\n", EventPush, rc.Repo, short(sha), rc.Scope, rc.Workflow)
+		w.dispatched++
+	}
+	if err := w.record(key); err != nil {
+		return false, err
+	}
+	return false, w.record(pushSeenKey(rc.Repo))
 }
 
 // handleIssue dispatches one issue and reports whether the per-run cap was

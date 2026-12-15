@@ -18,9 +18,10 @@ const (
 	EventIssueLabeled  = "issue-labeled"
 	EventCommand       = "command"
 	EventIssueCommand  = "issue-command"
+	EventPush          = "push"
 )
 
-var allEvents = []string{EventOpened, EventUpdated, EventChecksFailed, EventReviewComment, EventIssueOpened, EventIssueLabeled, EventCommand, EventIssueCommand}
+var allEvents = []string{EventOpened, EventUpdated, EventChecksFailed, EventReviewComment, EventIssueOpened, EventIssueLabeled, EventCommand, EventIssueCommand, EventPush}
 
 // pr keeps only the fields the dedup key needs. Reading the body or the diff
 // is the workflow's job, not the watcher's.
@@ -192,6 +193,35 @@ func eventKey(repo string, number int, event, ref string) string {
 // seenKey marks a PR as known, whatever events the config asks for.
 func seenKey(repo string, number int) string {
 	return fmt.Sprintf("%s#%d#seen", repo, number)
+}
+
+// pushKey is the dedup identity for a default-branch push: one dispatch per
+// commit. A push has no number, so the sha takes its place.
+func pushKey(repo, sha string) string {
+	return fmt.Sprintf("%s#push@%s", repo, sha)
+}
+
+// pushSeenKey marks a repository whose default branch has been read once, so
+// the first pass records the current head silently like the first sight of a PR.
+func pushSeenKey(repo string) string {
+	return fmt.Sprintf("%s#push#seen", repo)
+}
+
+// headSHA reads the commit the default branch points at.
+func headSHA(repo string) (string, error) {
+	cmd := exec.Command("gh", "api", fmt.Sprintf("repos/%s/commits/HEAD", repo), "--jq", ".sha")
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return "", fmt.Errorf("gh api: %s", ee.Stderr)
+		}
+		return "", err
+	}
+	sha := strings.TrimSpace(string(out))
+	if sha == "" {
+		return "", fmt.Errorf("gh api: empty sha for %s", repo)
+	}
+	return sha, nil
 }
 
 // execKey names one execution slot: the workflow, the kind of run (commit

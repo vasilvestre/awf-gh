@@ -115,6 +115,21 @@ func dispatchIssue(client httpDoer, cfg *Config, rc RepoConfig, iss issue, event
 	return err
 }
 
+// dispatchPush fires the workflow for a default-branch push. There is no pull
+// request number: the commit is the ref.
+func dispatchPush(client httpDoer, cfg *Config, rc RepoConfig, sha string) error {
+	body, err := json.Marshal(map[string]any{"inputs": mergedInputs(rc, map[string]any{
+		"repo":  rc.Repo,
+		"sha":   sha,
+		"event": EventPush,
+	})})
+	if err != nil {
+		return err
+	}
+	_, err = post(client, cfg, rc, body)
+	return err
+}
+
 func newHTTPClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }

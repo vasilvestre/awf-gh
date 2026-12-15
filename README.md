@@ -79,6 +79,10 @@ Events:
   comment id; a later `/dots stop` withdraws an unfired take. Existing commands
   fire on the first pass: run `--seed` first to record them instead. The inputs
   are `repo`, `issue` and `event`.
+- `push`: the default branch head moved to a commit not seen before. The first
+  pass on a repository records the current head silently, like the first sight
+  of a PR. The inputs are `repo`, `sha` and `event`; there is no pull request
+  number.
 
 Drafts and ignored authors are skipped before any event is computed. Issues go
 through the same author filters, which matters: on your own repositories the
@@ -97,8 +101,8 @@ awf-gh              # one pass
 
 The state key is `repo#number#event@ref`, where `ref` is the head commit, or the
 comment id for `review-comment`. So the bot's own comment does not re-fire a
-review, and a new push does. A dispatch that fails is not recorded, so the next
-pass retries it.
+review, and a new push does. A push has no number: its key is `repo#push@sha`.
+A dispatch that fails is not recorded, so the next pass retries it.
 
 A new dispatch cancels the run it replaces with `DELETE
 /api/executions/{id}`, which awf answers with 204, even for an id it no longer

@@ -1100,3 +1100,98 @@ func TestIssueCommandTakesOnlyFromOnlyAuthors(t *testing.T) {
 		t.Fatalf("unauthorised or stopped take dispatched: %v", doer.calls[1:])
 	}
 }
+
+func TestPushFiresOnANewHead(t *testing.T) {
+	w, doer := newTestWatcher(t)
+	rc := RepoConfig{Repo: "o/r", Workflow: "showcase-repo", Scope: "vasilvestre", On: []string{EventPush}}
+
+	if stop, err := w.handlePush(rc, "sha1"); err != nil || stop {
+		t.Fatalf("first head: stop=%v err=%v", stop, err)
+	}
+	if len(doer.calls) != 0 {
+		t.Fatalf("first head dispatched: %v", doer.calls)
+	}
+	if stop, err := w.handlePush(rc, "sha1"); err != nil || stop {
+		t.Fatalf("same head: stop=%v err=%v", stop, err)
+	}
+	if len(doer.calls) != 0 {
+		t.Fatalf("same head dispatched: %v", doer.calls)
+	}
+
+	if stop, err := w.handlePush(rc, "sha2"); err != nil || stop {
+		t.Fatalf("new head: stop=%v err=%v", stop, err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("dispatched %d, want 1", len(doer.calls))
+	}
+	call := doer.calls[0]
+	for _, want := range []string{
+		"/api/workflows/vasilvestre/showcase-repo/run",
+		`"repo":"o/r"`,
+		`"sha":"sha2"`,
+		`"event":"push"`,
+	} {
+		if !strings.Contains(call, want) {
+			t.Fatalf("call %q, want %s", call, want)
+		}
+	}
+
+	if _, err := w.handlePush(rc, "sha2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("same new head dispatched twice: %v", doer.calls[1:])
+	}
+}
+
+func TestFailedPushDispatchIsRetried(t *testing.T) {
+	w, _ := newTestWatcher(t)
+	rc := RepoConfig{Repo: "o/r", Workflow: "showcase-repo", On: []string{EventPush}}
+
+	if _, err := w.handlePush(rc, "a"); err != nil { // baseline, recorded silently
+		t.Fatal(err)
+	}
+	w.client = errorDoer{}
+	if _, err := w.handlePush(rc, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if w.state.has(pushKey("o/r", "b")) {
+		t.Fatal("failed dispatch was recorded, the retry is lost")
+	}
+
+	doer := &fakeDoer{}
+	w.client = doer
+	if _, err := w.handlePush(rc, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("dispatched %d, want the retry once", len(doer.calls))
+	}
+}
+
+func TestPushTakesThePerRunCap(t *testing.T) {
+	w, doer := newTestWatcher(t)
+	w.cfg.MaxPerRun = 1
+	rc := RepoConfig{Repo: "o/r", Workflow: "showcase-repo", On: []string{EventPush}}
+
+	if _, err := w.handlePush(rc, "a"); err != nil { // baseline
+		t.Fatal(err)
+	}
+	stop, err := w.handlePush(rc, "b")
+	if err != nil || stop {
+		t.Fatalf("first new head: stop=%v err=%v", stop, err)
+	}
+	if w.dispatched != 1 || len(doer.calls) != 1 {
+		t.Fatalf("dispatched=%d calls=%d, want 1", w.dispatched, len(doer.calls))
+	}
+	stop, err = w.handlePush(rc, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("cap not reported on the second new head")
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("dispatched over the cap: %v", doer.calls[1:])
+	}
+}
