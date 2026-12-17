@@ -37,6 +37,7 @@ cp config.example.yaml ~/.config/awf-gh/config.yaml
 | `awf_url` | Base URL of `awf serve` |
 | `state_path` | Append-only log of dispatched events |
 | `max_per_run` | Hard cap per pass, default `3` |
+| `max_running` | Hard cap of runs in flight on `awf_url`, across passes, default `0` (no limit) |
 | `repos[].repo` | `owner/name` |
 | `repos[].scope` | Workflow scope, default `local` |
 | `repos[].workflow` | Workflow name inside that scope |

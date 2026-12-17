@@ -130,6 +130,44 @@ func dispatchPush(client httpDoer, cfg *Config, rc RepoConfig, sha string) error
 	return err
 }
 
+// countRunning asks awf how many executions are still in flight. It counts
+// every one of them, whoever dispatched it (awf-gh, tend, a dashboard run), so
+// max_running caps the machine and not one watcher.
+func countRunning(client httpDoer, cfg *Config) (int, error) {
+	target := fmt.Sprintf("%s/api/executions", cfg.AwfURL)
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, fmt.Errorf("GET %s: %s: %s", target, resp.Status, bytes.TrimSpace(msg))
+	}
+	var list struct {
+		Body struct {
+			Executions []struct {
+				Status string `json:"status"`
+			} `json:"executions"`
+		} `json:"body"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range list.Body.Executions {
+		if e.Status == "running" || e.Status == "pending" {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func newHTTPClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }

@@ -13,10 +13,11 @@ import (
 // Config is the whole declarative surface of awf-gh. Everything else is
 // decided by the workflow you point at.
 type Config struct {
-	AwfURL    string       `yaml:"awf_url"`
-	StatePath string       `yaml:"state_path"`
-	MaxPerRun int          `yaml:"max_per_run"`
-	Repos     []RepoConfig `yaml:"repos"`
+	AwfURL     string       `yaml:"awf_url"`
+	StatePath  string       `yaml:"state_path"`
+	MaxPerRun  int          `yaml:"max_per_run"`
+	MaxRunning int          `yaml:"max_running"`
+	Repos      []RepoConfig `yaml:"repos"`
 }
 
 type RepoConfig struct {
@@ -86,6 +87,9 @@ func (c *Config) validate() error {
 	}
 	if c.MaxPerRun < 1 {
 		return fmt.Errorf("max_per_run must be positive")
+	}
+	if c.MaxRunning < 0 {
+		return fmt.Errorf("max_running must not be negative")
 	}
 	for i, rc := range c.Repos {
 		if rc.Repo == "" || rc.Workflow == "" {

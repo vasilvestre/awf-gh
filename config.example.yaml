@@ -12,6 +12,11 @@ state_path: ~/.local/state/awf-gh/seen.jsonl
 # for reviews.
 max_per_run: 3
 
+# Hard cap of runs in flight on awf, across passes: a run that lasts longer than
+# the timer tick would otherwise stack with the next passes. Counts every run
+# the awf server knows, whoever dispatched it. 0 disables the limit.
+max_running: 0
+
 repos:
   - repo: awf-project/cli
     scope: local

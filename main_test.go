@@ -20,6 +20,7 @@ type fakeDoer struct {
 	status   int
 	failPost bool
 	emptyID  bool
+	list     string // GET /api/executions body; empty means no execution
 }
 
 func (f *fakeDoer) Post(url, _ string, body io.Reader) (*http.Response, error) {
@@ -38,6 +39,13 @@ func (f *fakeDoer) Post(url, _ string, body io.Reader) (*http.Response, error) {
 }
 
 func (f *fakeDoer) Do(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/executions" {
+		body := f.list
+		if body == "" {
+			body = `{"body":{"executions":[]}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
 	if req.Method != http.MethodDelete {
 		return nil, fmt.Errorf("unexpected %s %s", req.Method, req.URL)
 	}
@@ -108,6 +116,36 @@ func TestMaxPerRunStopsThePass(t *testing.T) {
 	}
 	if len(doer.calls) != 1 {
 		t.Fatalf("dispatched %d, want 1", len(doer.calls))
+	}
+}
+
+func TestMaxRunningStopsThePass(t *testing.T) {
+	w, doer := newTestWatcher(t)
+	w.cfg.MaxPerRun = 5
+	w.cfg.MaxRunning = 2
+	w.running = 1
+	rc := RepoConfig{Repo: "o/r", Workflow: "review-pr", On: []string{EventOpened}}
+
+	if stop, err := w.handle(rc, pr{Number: 1, HeadRefOid: "a"}); err != nil || stop {
+		t.Fatalf("first PR: stop=%v err=%v", stop, err)
+	}
+	stop, err := w.handle(rc, pr{Number: 2, HeadRefOid: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("max_running not reported after one dispatch with one run already live")
+	}
+	if len(doer.calls) != 1 {
+		t.Fatalf("dispatched %d, want 1", len(doer.calls))
+	}
+}
+
+func TestCountRunningCountsLiveExecutions(t *testing.T) {
+	doer := &fakeDoer{list: `{"body":{"executions":[{"status":"running"},{"status":"pending"},{"status":"success"},{"status":"failed"}]}}`}
+	n, err := countRunning(doer, &Config{AwfURL: "http://awf"})
+	if err != nil || n != 2 {
+		t.Fatalf("countRunning = %d, %v; want 2", n, err)
 	}
 }
 

@@ -85,11 +85,36 @@ type watcher struct {
 	dryRun     bool
 	seed       bool
 	dispatched int
+	running    int // executions in flight on awf when this pass started
+}
+
+// atCap reports whether this pass may not dispatch another run: max_per_run
+// bounds one pass, max_running bounds the sum of in-flight runs across passes
+// (a run that outlives the tick would otherwise stack with the next passes).
+func (w *watcher) atCap() bool {
+	if w.dispatched >= w.cfg.MaxPerRun {
+		return true
+	}
+	return w.cfg.MaxRunning > 0 && w.running+w.dispatched >= w.cfg.MaxRunning
+}
+
+func (w *watcher) capReached() {
+	fmt.Fprintf(os.Stderr, "awf-gh: cap reached (max_per_run=%d, max_running=%d), the rest waits for the next run\n",
+		w.cfg.MaxPerRun, w.cfg.MaxRunning)
 }
 
 func (w *watcher) poll() error {
 	if !w.dryRun {
 		w.drainCancels()
+	}
+	if w.cfg.MaxRunning > 0 && !w.dryRun && !w.seed {
+		n, err := countRunning(w.client, w.cfg)
+		if err != nil {
+			// Without the count a dispatch could overshoot the cap, so the pass
+			// waits for the next tick.
+			return fmt.Errorf("running executions: %w", err)
+		}
+		w.running = n
 	}
 	for _, rc := range w.cfg.Repos {
 		if slices.Contains(rc.On, EventPush) {
@@ -102,7 +127,7 @@ func (w *watcher) poll() error {
 					return err
 				}
 				if stop {
-					fmt.Fprintf(os.Stderr, "awf-gh: max_per_run=%d reached, the rest waits for the next run\n", w.cfg.MaxPerRun)
+					w.capReached()
 					return nil
 				}
 			}
@@ -132,7 +157,7 @@ func (w *watcher) poll() error {
 				return err
 			}
 			if stop {
-				fmt.Fprintf(os.Stderr, "awf-gh: max_per_run=%d reached, the rest waits for the next run\n", w.cfg.MaxPerRun)
+				w.capReached()
 				return nil
 			}
 		}
@@ -150,7 +175,7 @@ func (w *watcher) poll() error {
 				return err
 			}
 			if stop {
-				fmt.Fprintf(os.Stderr, "awf-gh: max_per_run=%d reached, the rest waits for the next run\n", w.cfg.MaxPerRun)
+				w.capReached()
 				return nil
 			}
 		}
@@ -209,7 +234,7 @@ func (w *watcher) handlePush(rc RepoConfig, sha string) (bool, error) {
 		return false, nil
 	}
 	if !w.seed {
-		if w.dispatched >= w.cfg.MaxPerRun {
+		if w.atCap() {
 			return true, nil
 		}
 		if err := dispatchPush(w.client, w.cfg, rc, sha); err != nil {
@@ -265,7 +290,7 @@ func (w *watcher) handleIssue(rc RepoConfig, iss issue) (bool, error) {
 			continue
 		}
 		if !w.seed {
-			if w.dispatched >= w.cfg.MaxPerRun {
+			if w.atCap() {
 				return true, nil
 			}
 			if err := dispatchIssue(w.client, w.cfg, rc, iss, f.event, f.label); err != nil {
@@ -307,7 +332,7 @@ func (w *watcher) handle(rc RepoConfig, p pr) (bool, error) {
 			continue
 		}
 		if !w.seed {
-			if w.dispatched >= w.cfg.MaxPerRun {
+			if w.atCap() {
 				return true, nil
 			}
 			if ev == EventCommand {
