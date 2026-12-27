@@ -1,7 +1,8 @@
 // Command awf-gh turns open pull requests into awf workflow executions.
 //
 // It polls gh, derives a few events, and POSTs to a running `awf serve`.
-// One-shot by design: pair it with a systemd timer or ztick.
+// One-shot by design: pair it with a systemd timer or ztick. With --listen it
+// keeps running and waits for pull request events between passes.
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 func main() {
@@ -22,10 +24,12 @@ func main() {
 
 func run() error {
 	var (
-		cfgPath = flag.String("config", defaultConfigPath(), "path to config.yaml")
-		dryRun  = flag.Bool("dry-run", false, "print what would be dispatched, record nothing")
-		seed    = flag.Bool("seed", false, "record the current PRs as seen without dispatching (first run)")
-		forget  = flag.String("forget", "", "drop recorded keys containing this text (a comment id, or repo#number), then exit")
+		cfgPath  = flag.String("config", defaultConfigPath(), "path to config.yaml")
+		dryRun   = flag.Bool("dry-run", false, "print what would be dispatched, record nothing")
+		seed     = flag.Bool("seed", false, "record the current PRs as seen without dispatching (first run)")
+		forget   = flag.String("forget", "", "drop recorded keys containing this text (a comment id, or repo#number), then exit")
+		listen   = flag.Bool("listen", false, "keep running: poll, then wait for a pull request event before polling again")
+		interval = flag.Duration("interval", 15*time.Minute, "with -listen, the longest wait between two polls")
 	)
 	flag.Parse()
 
@@ -75,17 +79,22 @@ func run() error {
 		dryRun: *dryRun,
 		seed:   *seed,
 	}
-	return w.poll()
+	if *listen {
+		return w.listen(*interval)
+	}
+	_, err = w.poll()
+	return err
 }
 
 type watcher struct {
-	cfg        *Config
-	state      *state
-	client     httpDoer
-	dryRun     bool
-	seed       bool
-	dispatched int
-	running    int // executions in flight on awf when this pass started
+	cfg          *Config
+	state        *state
+	client       httpDoer
+	dryRun       bool
+	seed         bool
+	commentEvent bool // set by listen: this gh knows comment.created.v1
+	dispatched   int
+	running      int // executions in flight on awf when this pass started
 }
 
 // atCap reports whether this pass may not dispatch another run: max_per_run
@@ -103,7 +112,10 @@ func (w *watcher) capReached() {
 		w.cfg.MaxPerRun, w.cfg.MaxRunning)
 }
 
-func (w *watcher) poll() error {
+// poll runs one pass and returns the open pull requests it saw, so listen can
+// wait for their events without listing them twice.
+func (w *watcher) poll() ([]listenTarget, error) {
+	var targets []listenTarget
 	if !w.dryRun {
 		w.drainCancels()
 	}
@@ -112,7 +124,7 @@ func (w *watcher) poll() error {
 		if err != nil {
 			// Without the count a dispatch could overshoot the cap, so the pass
 			// waits for the next tick.
-			return fmt.Errorf("running executions: %w", err)
+			return nil, fmt.Errorf("running executions: %w", err)
 		}
 		w.running = n
 	}
@@ -124,11 +136,11 @@ func (w *watcher) poll() error {
 			} else {
 				stop, err := w.handlePush(rc, sha)
 				if err != nil {
-					return err
+					return targets, err
 				}
 				if stop {
 					w.capReached()
-					return nil
+					return targets, nil
 				}
 			}
 		}
@@ -138,9 +150,16 @@ func (w *watcher) poll() error {
 			fmt.Fprintf(os.Stderr, "awf-gh: %s: %v\n", rc.Repo, err)
 			continue
 		}
+		evs := listenEvents(rc.On, w.commentEvent)
 		for _, p := range prs {
 			if p.IsDraft || rc.ignores(p.Author.Login) || !rc.allows(p.Author.Login) {
 				continue
+			}
+			if len(evs) > 0 {
+				targets = append(targets, listenTarget{
+					url:    fmt.Sprintf("https://github.com/%s/pull/%d", rc.Repo, p.Number),
+					events: evs,
+				})
 			}
 			// Inline review comments never appear in `gh pr list`, and they cost
 			// one call per pull request, so they are fetched only where a review
@@ -154,11 +173,11 @@ func (w *watcher) poll() error {
 			}
 			stop, err := w.handle(rc, p)
 			if err != nil {
-				return err
+				return targets, err
 			}
 			if stop {
 				w.capReached()
-				return nil
+				return targets, nil
 			}
 		}
 		if !slices.Contains(rc.On, EventIssueOpened) && !slices.Contains(rc.On, EventIssueLabeled) && !slices.Contains(rc.On, EventIssueCommand) {
@@ -172,15 +191,15 @@ func (w *watcher) poll() error {
 		for _, iss := range issues {
 			stop, err := w.handleIssue(rc, iss)
 			if err != nil {
-				return err
+				return targets, err
 			}
 			if stop {
 				w.capReached()
-				return nil
+				return targets, nil
 			}
 		}
 	}
-	return nil
+	return targets, nil
 }
 
 // cancelPrefix marks a seen line that holds an execution id rather than an

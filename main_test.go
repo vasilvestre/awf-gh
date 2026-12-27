@@ -436,7 +436,7 @@ func TestDeferredCancelRunsBeforeThePass(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := w.poll(); err != nil {
+	if _, err := w.poll(); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"/api/executions/exec-7"}; !slices.Equal(doer.deleted, want) {

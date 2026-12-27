@@ -98,7 +98,15 @@ fires `pr-opened`; the other events wait for their next change.
 awf-gh --seed       # once: record the current backlog, dispatch nothing
 awf-gh --dry-run    # list what would fire
 awf-gh              # one pass
+awf-gh --listen --interval 15m   # keep running: poll, wait for an event, poll again
 ```
+
+`--listen` waits for GitHub Event Streams instead of the timer: after each pass
+it opens one `gh event listen` per open pull request and polls again on the
+first event. It needs gh 2.105 or later and an account with Event Streams
+(preview, waitlist). When the stream is unavailable it sleeps `--interval` and
+polls, so the timer stays the net. Issue and push events have no stream and
+always wait for the poll.
 
 The state key is `repo#number#event@ref`, where `ref` is the head commit, or the
 comment id for `review-comment`. So the bot's own comment does not re-fire a
