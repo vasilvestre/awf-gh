@@ -29,6 +29,8 @@ type state struct {
 	// exec is the `exec:` lines replayed in append order, so the last id of a
 	// slot is the run a newer dispatch supersedes.
 	exec map[string][]string
+	// lines keeps the log's append order so a rewrite preserves the replay.
+	lines []string
 }
 
 func loadState(path string) (*state, error) {
@@ -52,6 +54,7 @@ func loadState(path string) (*state, error) {
 			st.lines = append(st.lines, line)
 		}
 		st.seen[line] = struct{}{}
+		st.lines = append(st.lines, line)
 		if key, id, ok := parseExec(line); ok {
 			st.exec[key] = append(st.exec[key], id)
 		}
@@ -232,6 +235,9 @@ func (s *state) forget(match string) (int, error) {
 	dropped := 0
 	for _, key := range s.lines {
 		if strings.Contains(key, match) {
+			if _, ok := s.seen[key]; !ok {
+				continue
+			}
 			delete(s.seen, key)
 			if slot, id, ok := parseExec(key); ok {
 				s.dropExec(slot, id)
